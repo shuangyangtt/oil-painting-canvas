@@ -133,6 +133,41 @@ object Offline {
         save(context)
     }
 
+    /**
+     * Makes room for a favourite song: first throws away what normal (online) playback left in the cache
+     * (not touched in the last 10 minutes, so the song playing now is safe), then the oldest stored songs
+     * that are not favourites. Returns true if there is room now.
+     */
+    @Synchronized
+    fun makeRoom(context: Context, favorites: Set<String>, target: Long): Boolean {
+        ensureLoaded(context)
+        val cache = Media.cache(context)
+        val kept = entries.values.flatMap { e -> e.keys.map { it.first } }.toSet()
+        val old = System.currentTimeMillis() - 10 * 60_000L
+        var freed = 0L
+        for (key in cache.keys.toList()) {
+            if (Media.cacheUsed() <= target) break
+            if (key in kept) continue
+            val spans = cache.getCachedSpans(key)
+            if (spans.any { it.lastTouchTimestamp > old }) continue
+            freed += spans.sumOf { it.length }
+            cache.removeResource(key)
+        }
+        var dropped = 0
+        for (id in entries.keys.toList()) {
+            if (Media.cacheUsed() <= target) break
+            if (id in favorites) continue
+            val e = entries.remove(id) ?: continue
+            e.keys.forEach { cache.removeResource(it.first) }
+            File(dir(context), "$id.mpd").delete()
+            freed += e.bytes
+            dropped++
+        }
+        if (dropped > 0) save(context)
+        if (freed > 0) Media.log("给最喜欢的歌腾地方：清掉 ${formatSize(freed)}（其中 $dropped 首不是最喜欢的离线歌）")
+        return Media.cacheUsed() <= target
+    }
+
     @Synchronized
     fun clear(context: Context) {
         entries.clear()
@@ -225,13 +260,22 @@ class Precacher(private val context: Context, private val state: AppState, priva
     /** Stops the current downloads at once (a song started playing); they continue later where they stopped. */
     fun pause() {
         pausing = true
+        playStarted = System.currentTimeMillis()
         synchronized(writers) { writers.toList() }.forEach { it.cancel() }
     }
+
+    @Volatile
+    private var playStarted = 0L
 
     // the tablet only plays stored songs (no internet needed), so downloading goes on while a song plays
     private fun playing() = !BuildConfig.PAD && state.screen is Screen.Player
 
+    /**
+     * Projector, while a video plays: only favourites are stored, and only once the song has had
+     * 20 seconds to fill its buffer alone.
+     */
     private fun candidates(): List<Video> {
+        if (playing()) return state.favorites.filter { it.seconds in 45..MAX_SECONDS && it.id !in failed }
         val rows = state.channels.mapNotNull { state.rows[it.id]?.videos }
         val list = mutableListOf<Video>()
         list += state.favorites
@@ -254,8 +298,8 @@ class Precacher(private val context: Context, private val state: AppState, priva
             status = "已关闭"
             return 30_000
         }
-        if (playing()) {
-            status = "正在放视频，暂停下载"
+        if (playing() && System.currentTimeMillis() - playStarted < 20_000) {
+            status = "正在放视频，等一下再存最喜欢的歌"
             return 3_000
         }
         pausing = false
@@ -278,14 +322,25 @@ class Precacher(private val context: Context, private val state: AppState, priva
             status = "服务器让我们慢一点，${hold / 60_000 + 1} 分钟后继续"
             return hold
         }
-        if (Media.cacheUsed() > Media.cacheLimit - ONLINE_RESERVE) {
-            status = "已存满（${formatSize(Media.cacheUsed())}）"
-            return 20 * 60_000
-        }
         val target = synchronized(lock) {
             candidates().firstOrNull { it.id !in busy && !Offline.isComplete(context, it.id) }?.also { busy += it.id }
         }
+        if (Media.cacheUsed() > Media.cacheLimit - ONLINE_RESERVE) {
+            // full: a favourite still gets room (old online leftovers and non-favourite songs make way)
+            val favs = state.favorites.map { it.id }.toSet()
+            val room = target != null && target.id in favs &&
+                Offline.makeRoom(context, favs, Media.cacheLimit - ONLINE_RESERVE - FAVORITE_ROOM)
+            if (!room) {
+                if (target != null) synchronized(lock) { busy -= target.id }
+                status = "已存满（${formatSize(Media.cacheUsed())}）"
+                return if (playing()) 60_000 else 20 * 60_000L
+            }
+        }
         if (target == null) {
+            if (playing()) {
+                status = "最喜欢的歌都已存好"
+                return 60_000
+            }
             // nothing free right now, but other songs are still downloading or song lists still loading:
             // look again soon (sleeping long here left only a few workers busy)
             val stillGoing = synchronized(lock) { busy.isNotEmpty() } || state.rows.values.any { it.loading }
@@ -501,6 +556,8 @@ class Precacher(private val context: Context, private val state: AppState, priva
 private const val CHUNK = 4L * 1024 * 1024
 private const val MANIFEST_GAP_MS = 700L
 private const val PLAY_WORKERS = 4
+/** room made for one favourite song (a 720p kids song is usually 20–80 MB) */
+private const val FAVORITE_ROOM = 200L * 1024 * 1024
 
 fun formatSpeed(bytesPerSecond: Long): String = when {
     bytesPerSecond >= 1024 * 1024 -> "%.1f MB/s".format(bytesPerSecond / (1024.0 * 1024))
