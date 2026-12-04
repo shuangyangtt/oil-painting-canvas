@@ -75,10 +75,15 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 
 Kotlin、Jetpack Compose、Media3 ExoPlayer、OkHttp、Coil、ZXing。数据只存在设备本地。
 
+## 坚果遥控（手机）
+
+在 [`projector-remote/`](projector-remote) 目录：一个手机 App（应用名「投影遥控」），通过 WiFi 网络调试（ADB）控制坚果投影仪：一键待机关机、打开油图布儿歌、上一首/暂停/下一首、音量、方向键。下载：[Releases 里的 projector-remote-1.1.apk](../../releases/tag/remote-v1.1)。详见 [projector-remote/README.md](projector-remote/README.md)。
+
 ## 版本
 
 | 版本 | 重点 |
 |---|---|
+| [v2.7](../../releases/tag/v2.7) | 播放时也存最喜欢的歌，存满时自动腾地方 |
 | [v2.6](../../releases/tag/v2.6) | 省电：只在充电时下载、每次最多看多久 |
 | [v2.5](../../releases/tag/v2.5) | 去掉字幕功能 |
 | [v2.4](../../releases/tag/v2.4) | 修复带字幕的歌无法播放，改善播放卡顿 |
